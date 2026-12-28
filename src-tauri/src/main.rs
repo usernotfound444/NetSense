@@ -567,23 +567,27 @@ fn test_notification(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn open_compact(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("compact") {
-        w.show().map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        "compact",
-        tauri::WebviewUrl::App("index.html#compact".into()),
-    )
-    .title("NetSense monitor")
-    .inner_size(370.0, 240.0)
-    .resizable(true)
-    .always_on_top(true)
-    .build()
-    .map_err(|e| e.to_string())?;
-    Ok(())
+async fn open_compact(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(w) = app.get_webview_window("compact") {
+            w.show().map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        tauri::WebviewWindowBuilder::new(
+            &app,
+            "compact",
+            tauri::WebviewUrl::App("index.html#compact".into()),
+        )
+        .title("NetSense monitor")
+        .inner_size(370.0, 240.0)
+        .resizable(true)
+        .always_on_top(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn close_compact(window: tauri::WebviewWindow) -> Result<(), String> {

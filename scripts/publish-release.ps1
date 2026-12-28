@@ -33,8 +33,6 @@ host=github.com
     if($LASTEXITCODE -ne 0 -or $account -ne 'usernotfound444') {throw 'Unexpected GitHub account.'}
     $repo=& $GhPath repo view usernotfound444/NetSense --json visibility,defaultBranchRef | ConvertFrom-Json
     if($LASTEXITCODE -ne 0 -or $repo.visibility -ne 'PRIVATE' -or $repo.defaultBranchRef.name -ne 'main') {throw 'Repository visibility or branch differs.'}
-    & $GhPath release view v1.0.0 --repo usernotfound444/NetSense *> $null
-    if($LASTEXITCODE -eq 0) {throw 'Release already exists. No assets were overwritten.'}
     $tag=(git ls-remote --tags origin refs/tags/v1.0.0 'refs/tags/v1.0.0^{}')
     if($tag) {throw 'Remote tag already exists. Inspect it before publishing.'}
     $releaseArgs=@('release','create','v1.0.0',$copy,$sums,$notes,'--repo','usernotfound444/NetSense','--target',$sha,'--title','NetSense 1.0.0','--notes-file','RELEASE_NOTES.md')

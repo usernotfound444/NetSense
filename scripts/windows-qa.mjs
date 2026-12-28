@@ -44,11 +44,14 @@ try {
   await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
   let next=0;const pending=new Map();
   socket.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){
-    const {resolve,reject}=pending.get(m.id);pending.delete(m.id);
+    const {resolve,reject,timer}=pending.get(m.id);clearTimeout(timer);pending.delete(m.id);
     if(m.error)reject(new Error(m.error.message));else resolve(m.result);
   }};
   function cdp(method,params={}) {
-    const id=++next;return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
+    const id=++next;return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{pending.delete(id);reject(new Error('WebView command timed out: '+method));},60000);
+      pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));
+    });
   }
   async function evaluate(expression) {
     const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
@@ -139,6 +142,43 @@ try {
   const restored=await invoke('session_list');
   const reports={json_exported:json.private_details_included===false&&json.adapter_names.length===0,
     csv_exported:csv.startsWith('timestamp_ms,'),backup_restored:!!safety&&restored.some(s=>s.id===sessionId)};
+  const apps=await invoke('windows_info',{kind:'apps'}).then(v=>!!v,()=>false);
+  const wifi=await invoke('wifi_status').then(v=>({available:true,connections:v.length}),()=>({available:false}));
+  let compact=false,background=false,singleInstance=false;
+  try {
+    await invoke('open_compact');
+    let page;
+    for(let i=0;i<20&&!page;i++) {
+      const pages=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+      page=pages.find(p=>p.type==='page'&&p.url.includes('#compact'));
+      if(!page)await sleep(500);
+    }
+    compact=!!page;
+    if(page) {
+      const other=new WebSocket(page.webSocketDebuggerUrl);
+      await new Promise((r,j)=>{other.onopen=r;other.onerror=j;});
+      await new Promise((r,j)=>{
+        other.onmessage=e=>{const m=JSON.parse(e.data);if(m.id===1)r();};
+        other.onclose=()=>r();
+        other.onerror=j;
+        other.send(JSON.stringify({id:1,method:'Runtime.evaluate',params:{
+          expression:"window.__TAURI_INTERNALS__.invoke('close_compact')",awaitPromise:true}}));
+        setTimeout(()=>j(new Error('Compact window close timed out.')),10000).unref();
+      });
+      other.close();
+    }
+    await invoke('save_settings',{settings:{...snap.settings,background:true}});
+    const before=(await invoke('snapshot')).point.time;
+    ps("Get-Process -Id ([int]$env:NETSENSE_QA_PID) | ForEach-Object {$_.CloseMainWindow()}",
+      {NETSENSE_QA_PID:String(child.pid)});
+    await sleep((snap.settings.interval+2)*1000);
+    const after=(await invoke('snapshot')).point.time;
+    background=child.exitCode===null&&after>before;
+    const second=spawn(exe,['--data-dir',data],{stdio:'ignore'});
+    singleInstance=await new Promise(r=>{second.on('exit',code=>r(code===0));setTimeout(()=>r(false),10000).unref();});
+  } finally {
+    await invoke('save_settings',{settings:snap.settings});
+  }
   let persisted=false;
   try {
     const {DatabaseSync}=await import('node:sqlite');
@@ -160,6 +200,7 @@ try {
     history_buckets:history.length,marked_event_persisted:events.some(e=>e[1]==='QA synthetic event'),
     sqlite_persistence_verified:persisted,diagnostic_stages:stages.map(s=>({name:s.name,status:s.status})),
     report_and_backup:reports,
+    application_connection_view:apps,wifi,compact_window:compact,background_monitoring:background,single_instance:singleInstance,
     local_tls_speed_fixture:speed,fixture_error:fixtureError,
     estimated_icmp_ipv4_bytes_lower_bound:36*(attempts+replies+2*gatewayReplies),
     notes:['CPU samples include the app and its WebView2 descendants. Working sets may double-count shared pages.',

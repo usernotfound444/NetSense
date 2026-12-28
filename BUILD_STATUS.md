@@ -8,7 +8,7 @@ The Tauri interface includes overview, live and gaming views, connection checks,
 
 ## Verification
 
-The frontend production build and three deterministic frontend tests passed. Windows Rust compilation and packaging still require verification. The machine initially lacked Rust and the MSVC build tools. Rust was installed for this build attempt.
+The frontend production build and three deterministic frontend tests passed. Rust was installed for this build attempt. The local Rust check failed because the MSVC linker and C++ build tools are absent. Git for Windows supplies a different link.exe on PATH, which cannot link MSVC targets. The Windows GitHub Actions workflow has been started and its result must be checked before release.
 
 ## Remaining work
 

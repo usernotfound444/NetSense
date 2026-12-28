@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "Main window",
+  "windows": [
+    "main",
+    "compact"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -1,0 +1,35 @@
+nav{overflow-y:auto;min-height:0}
+button:disabled{opacity:.48;cursor:not-allowed}
+.empty{height:150px;display:grid;place-items:center;color:#9fb0c5;border:1px dashed #35465b;border-radius:10px;margin:16px 0}
+.compact-actions{margin:0;gap:6px}
+.compact-actions button{padding:6px 10px;font-size:12px}
+.finding,.stage{border-top:1px solid #34465d;padding:12px 0}
+.finding summary{cursor:pointer;font-weight:600;color:#69baff}
+.stage .tag{margin-left:12px}
+.stage p,.finding p{margin:8px 0}
+.compact-window{padding:18px;background:#141e2b;min-height:100vh;color:#e5edf8}
+.compact-window .panelhead strong{display:flex;align-items:center;gap:8px}
+.compact-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:18px}
+.compact-metrics div{background:#213149;border-radius:8px;padding:9px}
+.compact-metrics small,.compact-metrics b{display:block}
+.compact-metrics small{color:#a4b5c9;font-size:11px}
+.notice{background:#22364d;color:#c6def4;padding:10px;border-radius:8px;margin-bottom:12px;overflow-wrap:anywhere}
+.panel>label,.panel>div>label{display:block;margin:10px 0}
+.panel label input:not([type=checkbox]),.panel label select{margin-left:8px}
+.settings label input:not([type=checkbox]),.settings label select{margin-left:0}
+.settings input[type=checkbox]{width:17px;height:17px;accent-color:#45a6ff}
+.actions label{font-size:13px;color:#aab9cb}
+.row b{max-width:65%;overflow-wrap:anywhere}
+@media(prefers-color-scheme:light){
+  .system,.system main,.system header,.system aside,.system .panel,.system .stat{background:#fff;color:#172638;border-color:#cbd7e4}
+  .system p,.system .sub,.system .row span{color:#52657b}
+  .system input,.system select{background:#f4f7fa;color:#172638}
+  .system nav button{color:#40546a}
+}
+@media print{
+  .shell{display:block;background:white;color:black}
+  .shell aside,.shell header,.shell button,.shell footer,.shell .actions{display:none!important}
+  .shell section{padding:0}
+  .panel,.stat{background:white;color:black;border:1px solid #aaa;break-inside:avoid}
+  .shell p,.shell small,.shell .row span{color:#333}
+}

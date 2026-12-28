@@ -1,9 +1,15 @@
 # NetSense
 
-Understand your connection. A local-first Windows network diagnostic desktop application by B D Chandan Behera.
+Understand your connection. NetSense is a local-first Windows network diagnostic utility by B D Chandan Behera.
 
-## Development
+## Install
 
-Install Node.js, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools and the Microsoft WebView2 runtime. Run `npm ci`, then `npm run tauri dev`. Build with `npm run tauri build` on Windows x64.
+Download the Windows x64 setup executable and SHA256SUMS.txt from the [GitHub release](https://github.com/usernotfound444/NetSense/releases). Verify the checksum with Get-FileHash before opening the installer. The installer is unsigned unless the release notes state otherwise.
 
-See BUILD_STATUS.md for verification and limitations. NetSense diagnoses connections and cannot fix ISP infrastructure or guarantee faster internet.
+## Develop
+
+Install Node.js, stable Rust for x86_64-pc-windows-msvc, the Windows C++ build tools and SDK, and WebView2. Run `npm ci` followed by `npm run tauri dev`. Build with `npm run tauri -- build`.
+
+The optional `scripts/local-rust.ps1` configures a compatible existing LLVM and Windows SDK toolchain. Pass `-ToolRoot` to select its location. This script only sets environment variables for its process.
+
+See [USER_GUIDE.md](USER_GUIDE.md) for operation and [BUILD_STATUS.md](BUILD_STATUS.md) for verification and limitations. NetSense cannot change ISP infrastructure or guarantee faster connections.

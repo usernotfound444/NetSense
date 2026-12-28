@@ -11,11 +11,34 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State};
+use tauri_plugin_notification::NotificationExt;
+mod alerts;
+mod checks;
+mod diagnostics;
+mod dns;
+mod files;
+mod network;
+mod sessions;
+mod speed;
+mod startup;
+mod storage;
+mod wifi;
+fn default_cooldown() -> u64 {
+    300
+}
+fn default_db_limit() -> u64 {
+    256
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+fn system_tool(relative: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32")
+        .join(relative)
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Settings {
@@ -27,6 +50,18 @@ struct Settings {
     background: bool,
     retention: u64,
     theme: String,
+    #[serde(default)]
+    notifications: bool,
+    #[serde(default)]
+    quiet_during_sessions: bool,
+    #[serde(default = "default_cooldown")]
+    cooldown_seconds: u64,
+    #[serde(default)]
+    data_limit_mb: Option<u64>,
+    #[serde(default = "default_db_limit")]
+    max_db_mb: u64,
+    #[serde(default)]
+    wifi_monitor: bool,
 }
 impl Settings {
     fn defaults() -> Self {
@@ -37,6 +72,9 @@ impl Settings {
             threshold: 100.,
             retention: 30,
             theme: "dark".into(),
+            quiet_during_sessions: true,
+            cooldown_seconds: 300,
+            max_db_mb: 256,
             ..Default::default()
         }
     }
@@ -44,6 +82,14 @@ impl Settings {
 #[derive(Clone, Serialize, Default)]
 struct Adapter {
     name: String,
+    index: u32,
+    kind: String,
+    up: bool,
+    link_mbps: Option<f64>,
+    addresses: Vec<String>,
+    dns: Vec<String>,
+    gateways: Vec<String>,
+    default_route: bool,
     received: u64,
     sent: u64,
 }
@@ -53,6 +99,12 @@ struct Point {
     down: Option<f64>,
     up: Option<f64>,
     latency: Option<f64>,
+    target: String,
+    gateway_latency: Option<f64>,
+    probe_attempted: bool,
+    wifi_signal: Option<u32>,
+    rx_delta: Option<u64>,
+    tx_delta: Option<u64>,
     adapter: String,
     received: u64,
     sent: u64,
@@ -66,6 +118,12 @@ struct Runtime {
     history: Vec<Point>,
     events: Vec<(u64, String)>,
     session: u64,
+    session_rx: u64,
+    session_tx: u64,
+    pending: Vec<Point>,
+    storage_error: Option<String>,
+    active_session: Option<i64>,
+    session_baseline: u64,
     last: HashMap<String, (u64, u64, Instant)>,
     db: Connection,
 }
@@ -98,19 +156,26 @@ extern "system" {
     ) -> u32;
 }
 fn ping(target: &str) -> Option<f64> {
+    probe(target).0
+}
+fn probe(target: &str) -> (Option<f64>, bool) {
     #[cfg(windows)]
     {
-        let ip = (target, 0).to_socket_addrs().ok()?.find_map(|a| {
-            if let std::net::IpAddr::V4(v) = a.ip() {
-                Some(v)
-            } else {
-                None
-            }
-        })?;
+        let Some(ip) = (target, 0).to_socket_addrs().ok().and_then(|mut a| {
+            a.find_map(|a| {
+                if let std::net::IpAddr::V4(v) = a.ip() {
+                    Some(v)
+                } else {
+                    None
+                }
+            })
+        }) else {
+            return (None, false);
+        };
         unsafe {
             let h = IcmpCreateFile();
             if h == -1 {
-                return None;
+                return (None, false);
             }
             let mut buf = [0u32; 128];
             let data = [0u8; 8];
@@ -124,22 +189,23 @@ fn ping(target: &str) -> Option<f64> {
                 512,
                 1200,
             );
+            let error = std::io::Error::last_os_error().raw_os_error();
             IcmpCloseHandle(h);
             if n > 0 && buf[1] == 0 {
-                Some(buf[2] as f64)
+                (Some(buf[2] as f64), true)
             } else {
-                None
+                (None, n > 0 || error == Some(11010))
             }
         }
     }
     #[cfg(not(windows))]
     {
         let _ = target;
-        None
+        (None, false)
     }
 }
 fn ps(script: &str) -> Result<String, String> {
-    let mut c = Command::new("powershell.exe");
+    let mut c = Command::new(system_tool("WindowsPowerShell\\v1.0\\powershell.exe"));
     c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
     #[cfg(windows)]
     c.creation_flags(0x08000000);
@@ -150,13 +216,34 @@ fn ps(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 fn init_db(path: &std::path::Path) -> Result<Connection, String> {
-    let db = Connection::open(path).map_err(|e| e.to_string())?;
+    let mut db = Connection::open(path).map_err(|e| e.to_string())?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY); CREATE TABLE IF NOT EXISTS samples(time INTEGER, adapter TEXT, down REAL, up REAL, latency REAL, received INTEGER, sent INTEGER); CREATE INDEX IF NOT EXISTS samples_time ON samples(time); CREATE TABLE IF NOT EXISTS events(time INTEGER, detail TEXT); CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, value TEXT); CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, started INTEGER, ended INTEGER, name TEXT); INSERT OR IGNORE INTO migrations VALUES(1);").map_err(|e|e.to_string())?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS speed_results(time INTEGER NOT NULL, value TEXT NOT NULL); CREATE INDEX IF NOT EXISTS speed_results_time ON speed_results(time); INSERT OR IGNORE INTO migrations VALUES(2);").map_err(|e| e.to_string())?;
+    storage::migrate(&mut db)?;
     Ok(db)
 }
-fn monitor(shared: Shared) {
-    let mut nets = sysinfo::Networks::new_with_refreshed_list();
+fn flush(r: &mut Runtime) {
+    if r.pending.is_empty() {
+        return;
+    }
+    match storage::write_samples(&mut r.db, &r.pending) {
+        Ok(()) => {
+            r.pending.clear();
+            r.storage_error = None;
+        }
+        Err(e) => {
+            r.storage_error = Some(e);
+            if r.pending.len() > 1200 {
+                r.pending.remove(0);
+            }
+        }
+    }
+}
+fn monitor(shared: Shared, app: tauri::AppHandle) {
     let mut ticks = 0u32;
+    let mut alerts = alerts::Alerts::default();
+    let mut wifi_cache = Vec::<wifi::WifiInfo>::new();
+    let mut wifi_checked: Option<Instant> = None;
     loop {
         let (s, paused) = {
             let r = shared.lock().unwrap();
@@ -167,34 +254,57 @@ fn monitor(shared: Shared) {
             std::thread::sleep(Duration::from_secs(1));
             continue;
         }
-        nets.refresh(true);
-        let adapters: Vec<Adapter> = nets
-            .iter()
-            .map(|(n, d)| Adapter {
-                name: n.clone(),
-                received: d.total_received(),
-                sent: d.total_transmitted(),
-            })
-            .collect();
+        let (adapters, adapter_error) = match network::adapters() {
+            Ok(a) => (a, false),
+            Err(_) => (Vec::new(), true),
+        };
         let t = Instant::now();
-        let latency = if s.external { ping(&s.target) } else { None };
+        if s.wifi_monitor {
+            if wifi_checked.is_none_or(|v| v.elapsed() >= Duration::from_secs(10)) {
+                wifi_cache = wifi::read().unwrap_or_default();
+                wifi_checked = Some(Instant::now());
+            }
+        } else {
+            wifi_cache.clear();
+            wifi_checked = None;
+        }
+        let gateway = adapters
+            .iter()
+            .find(|a| a.default_route && a.up)
+            .and_then(|a| a.gateways.iter().find(|g| g.parse::<Ipv4Addr>().is_ok()))
+            .cloned();
+        let ((latency, probe_attempted), gateway_latency) = if s.external {
+            std::thread::scope(|scope| {
+                let g = scope.spawn(|| gateway.as_deref().and_then(ping));
+                (probe(&s.target), g.join().unwrap_or(None))
+            })
+        } else {
+            ((None, false), None)
+        };
         let mut r = shared.lock().unwrap();
-        let chosen = adapters.iter().find(|a| a.name == s.adapter).or_else(|| {
-            adapters
-                .iter()
-                .filter(|a| !a.name.to_lowercase().contains("loopback"))
-                .max_by_key(|a| {
-                    r.last
-                        .get(&a.name)
-                        .map(|(x, y, _)| a.received.saturating_sub(*x) + a.sent.saturating_sub(*y))
-                        .unwrap_or(0)
-                })
-        });
+        let chosen = if s.adapter.is_empty() {
+            adapters.iter().find(|a| a.default_route && a.up)
+        } else {
+            adapters.iter().find(|a| a.name == s.adapter && a.up)
+        };
         let mut p = Point {
             time: now(),
             latency,
+            target: s.target.clone(),
+            gateway_latency,
+            probe_attempted,
+            wifi_signal: chosen.and_then(|a| {
+                wifi_cache
+                    .iter()
+                    .find(|w| w.index == a.index)
+                    .map(|w| w.signal)
+            }),
             adapters: adapters.clone(),
-            status: if !s.external {
+            status: if adapter_error {
+                "Windows interface information unavailable".into()
+            } else if chosen.is_none() {
+                "No selected route".into()
+            } else if !s.external {
                 "Probes disabled".into()
             } else if latency.is_some() {
                 "Probe reachable".into()
@@ -207,23 +317,45 @@ fn monitor(shared: Shared) {
             p.adapter = a.name.clone();
             p.received = a.received;
             p.sent = a.sent;
-            if let Some((rx, tx, prev)) = r.last.get(&a.name) {
-                let dt = t.duration_since(*prev).as_secs_f64();
-                if dt > 0. && a.received >= *rx && a.sent >= *tx && dt < 60. {
-                    p.down = Some((a.received - rx) as f64 * 8. / dt / 1e6);
-                    p.up = Some((a.sent - tx) as f64 * 8. / dt / 1e6);
-                }
+            if let Some((rx, tx, down, up)) =
+                diagnostics::rates(r.last.get(&a.name).copied(), a.received, a.sent, t)
+            {
+                p.rx_delta = Some(rx);
+                p.tx_delta = Some(tx);
+                p.down = Some(down);
+                p.up = Some(up);
             }
+        }
+        r.session_rx = r.session_rx.saturating_add(p.rx_delta.unwrap_or(0));
+        r.session_tx = r.session_tx.saturating_add(p.tx_delta.unwrap_or(0));
+        let bytes = r.session_rx.saturating_add(r.session_tx);
+        let quiet = s.quiet_during_sessions && r.active_session.is_some();
+        let alert_bytes = if r.active_session.is_some() {
+            bytes.saturating_sub(r.session_baseline)
+        } else {
+            bytes
+        };
+        let messages = alerts.evaluate(&p, &s, alert_bytes, false, t);
+        for message in &messages {
+            r.events.push((p.time, message.clone()));
+            let _ =
+                r.db.execute("INSERT INTO events VALUES(?1,?2)", params![p.time, message]);
         }
         let old = r.point.clone();
         if old.time > 0 && old.adapter != p.adapter {
-            let event = format!("Adapter changed from {} to {}", old.adapter, p.adapter);
+            let event = if p.adapter.is_empty() {
+                "Selected connection lost".into()
+            } else if old.adapter.is_empty() {
+                "Selected connection recovered".into()
+            } else {
+                format!("Adapter changed from {} to {}", old.adapter, p.adapter)
+            };
             r.events.push((p.time, event.clone()));
             let _ =
                 r.db.execute("INSERT INTO events VALUES(?1,?2)", params![p.time, event]);
         }
         if let Some(l) = p.latency {
-            if l > s.threshold && old.latency.map_or(true, |v| v <= s.threshold) {
+            if l > s.threshold && old.latency.is_none_or(|v| v <= s.threshold) {
                 let e = format!("Latency exceeded {:.0} ms at {:.0} ms", s.threshold, l);
                 r.events.push((p.time, e.clone()));
                 let _ =
@@ -234,16 +366,18 @@ fn monitor(shared: Shared) {
             .iter()
             .map(|a| (a.name.clone(), (a.received, a.sent, t)))
             .collect();
-        let _ = r.db.execute(
-            "INSERT INTO samples VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![p.time, p.adapter, p.down, p.up, p.latency, p.received, p.sent],
-        );
+        r.pending.push(p.clone());
+        if r.pending.len() >= 15 {
+            flush(&mut r);
+        }
         ticks = ticks.wrapping_add(1);
-        if ticks % 60 == 0 {
-            let cutoff = now().saturating_sub(r.settings.retention.saturating_mul(86_400_000));
-            let _ =
-                r.db.execute("DELETE FROM samples WHERE time < ?1", [cutoff]);
-            let _ = r.db.execute("DELETE FROM events WHERE time < ?1", [cutoff]);
+        if ticks.is_multiple_of(60) {
+            flush(&mut r);
+            let days = r.settings.retention;
+            let limit = r.settings.max_db_mb;
+            if let Err(e) = storage::maintain(&mut r.db, days, limit) {
+                r.storage_error = Some(e);
+            }
         }
         if r.history.len() >= 300 {
             r.history.remove(0);
@@ -251,10 +385,24 @@ fn monitor(shared: Shared) {
         if r.events.len() > 500 {
             r.events.remove(0);
         }
-        r.history.push(p.clone());
+        let mut historical = p.clone();
+        historical.adapters.clear();
+        r.history.push(historical);
         r.point = p;
         drop(r);
-        std::thread::sleep(Duration::from_secs(s.interval.clamp(2, 30)));
+        if s.notifications && !quiet {
+            for message in messages {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("NetSense network alert")
+                    .body(message)
+                    .show();
+            }
+        }
+        std::thread::sleep(
+            Duration::from_secs(s.interval.clamp(2, 30)).saturating_sub(t.elapsed()),
+        );
     }
 }
 #[derive(Serialize)]
@@ -265,6 +413,12 @@ struct Snapshot {
     settings: Settings,
     paused: bool,
     started: u64,
+    session_rx: u64,
+    session_tx: u64,
+    stats: diagnostics::Statistics,
+    findings: Vec<diagnostics::Finding>,
+    storage_error: Option<String>,
+    active_session: Option<i64>,
 }
 #[tauri::command]
 fn snapshot(state: State<'_, Shared>) -> Snapshot {
@@ -276,6 +430,12 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
         settings: r.settings.clone(),
         paused: r.paused,
         started: r.session,
+        session_rx: r.session_rx,
+        session_tx: r.session_tx,
+        stats: diagnostics::statistics(&r.history, &r.settings.target),
+        findings: diagnostics::findings(&r.history, &r.settings),
+        storage_error: r.storage_error.clone(),
+        active_session: r.active_session,
     }
 }
 #[tauri::command]
@@ -283,19 +443,19 @@ fn set_paused(paused: bool, state: State<'_, Shared>) {
     let mut r = state.lock().unwrap();
     r.paused = paused;
     r.last.clear();
+    if paused {
+        flush(&mut r);
+    }
 }
 #[tauri::command]
 fn save_settings(settings: Settings, state: State<'_, Shared>) -> Result<(), String> {
-    if !valid_target(&settings.target)
-        || !(2..=30).contains(&settings.interval)
-        || !settings.threshold.is_finite()
-        || settings.threshold < 1.
-        || settings.threshold > 5000.
-        || !(1..=365).contains(&settings.retention)
-    {
-        return Err("Invalid settings".into());
-    }
+    validate_settings(&settings)?;
     let mut r = state.lock().unwrap();
+    if r.active_session.is_some()
+        && (settings.target != r.settings.target || settings.adapter != r.settings.adapter)
+    {
+        return Err("End the active session before changing its target or adapter.".into());
+    }
     r.db.execute(
         "INSERT OR REPLACE INTO settings VALUES(1,?1)",
         [serde_json::to_string(&settings).map_err(|e| e.to_string())?],
@@ -304,16 +464,31 @@ fn save_settings(settings: Settings, state: State<'_, Shared>) -> Result<(), Str
     r.settings = settings;
     Ok(())
 }
+fn validate_settings(settings: &Settings) -> Result<(), String> {
+    if !valid_target(&settings.target)
+        || !(2..=30).contains(&settings.interval)
+        || !settings.threshold.is_finite()
+        || settings.threshold < 1.
+        || settings.threshold > 5000.
+        || !(1..=365).contains(&settings.retention)
+        || !(60..=3600).contains(&settings.cooldown_seconds)
+        || settings.data_limit_mb == Some(0)
+        || !(32..=4096).contains(&settings.max_db_mb)
+    {
+        return Err("Invalid settings".into());
+    }
+    Ok(())
+}
 #[tauri::command]
 async fn diagnose() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {let dns=("example.com",443).to_socket_addrs().map(|a|a.count()).unwrap_or(0); let gateway=ps("Get-NetIPConfiguration | Select-Object InterfaceAlias,IPv4Address,IPv4DefaultGateway,DNSServer | Format-List | Out-String")?; Ok(format!("DNS example.com: {} address(es)\n\nWindows adapter configuration\n{}",dns,gateway))}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn dns_test(target: String) -> Result<String, String> {
+async fn dns_test(target: String, state: State<'_, Shared>) -> Result<String, String> {
     if !valid_target(&target) {
         return Err("Invalid hostname".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let t = Instant::now();
         let a = (target.as_str(), 0)
             .to_socket_addrs()
@@ -326,7 +501,15 @@ async fn dns_test(target: String) -> Result<String, String> {
         ))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if result.is_err() {
+        let mut r = state.lock().unwrap();
+        let t = now();
+        let _ =
+            r.db.execute("INSERT INTO events VALUES(?1,'DNS resolution failed')", [t]);
+        r.events.push((t, "DNS resolution failed".into()));
+    }
+    result
 }
 #[tauri::command]
 async fn windows_info(kind: String) -> Result<String, String> {
@@ -348,6 +531,55 @@ fn mark(label: String, state: State<'_, Shared>) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
+fn test_notification(app: tauri::AppHandle) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title("NetSense")
+        .body("Notification delivery test.")
+        .show()
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn open_compact(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("compact") {
+        w.show().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "compact",
+        tauri::WebviewUrl::App("index.html#compact".into()),
+    )
+    .title("NetSense monitor")
+    .inner_size(370.0, 240.0)
+    .resizable(true)
+    .always_on_top(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+fn close_compact(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "compact" {
+        return Err("This command is only available in the compact window.".into());
+    }
+    window.close().map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn usage_today(state: State<'_, Shared>) -> Result<(u64, u64), String> {
+    let mut r = state.lock().unwrap();
+    flush(&mut r);
+    let midnight = now() / 86_400_000 * 86_400_000;
+    r.db.query_row(
+        "SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM (
+      SELECT rx_delta rx,tx_delta tx FROM samples WHERE time>=?1
+      UNION ALL SELECT rx,tx FROM rollups WHERE time>=?1)",
+        [midnight],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
 fn report(state: State<'_, Shared>) -> Result<String, String> {
     let r = state.lock().unwrap();
     let mut q =
@@ -359,8 +591,29 @@ fn report(state: State<'_, Shared>) -> Result<String, String> {
 }
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            if std::env::args().any(|a| a == "--startup") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            let args: Vec<_> = std::env::args_os().collect();
+            let dir = if let Some(i) = args.iter().position(|a| a == "--data-dir") {
+                let p = std::path::PathBuf::from(args.get(i + 1).ok_or("Missing data directory")?);
+                if !p.is_absolute() {
+                    return Err("The data directory must be an absolute path.".into());
+                }
+                p
+            } else {
+                app.path().app_data_dir()?
+            };
             std::fs::create_dir_all(&dir)?;
             let db = init_db(&dir.join("netsense.db")).map_err(std::io::Error::other)?;
             let settings = db
@@ -377,6 +630,12 @@ fn main() {
                 history: vec![],
                 events: vec![],
                 session: now(),
+                session_rx: 0,
+                session_tx: 0,
+                pending: Vec::new(),
+                storage_error: None,
+                active_session: None,
+                session_baseline: 0,
                 last: HashMap::new(),
                 db,
             }));
@@ -407,28 +666,73 @@ fn main() {
                         let mut r = state.lock().unwrap();
                         r.paused = !r.paused;
                         r.last.clear();
+                        if r.paused {
+                            flush(&mut r);
+                        }
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        {
+                            let state = app.state::<Shared>();
+                            let mut r = state.lock().unwrap();
+                            flush(&mut r);
+                        }
+                        app.exit(0)
+                    }
                     _ => {}
                 });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            std::thread::spawn(move || monitor(shared));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || monitor(shared, handle));
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 let state = window.state::<Shared>();
                 let background = state.lock().unwrap().settings.background;
                 if background {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    let mut r = state.lock().unwrap();
+                    flush(&mut r);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            startup::startup_enabled,
+            startup::set_startup,
+            wifi::wifi_status,
+            wifi::wifi_survey,
+            checks::run_diagnostics,
+            dns::dns_compare,
+            open_compact,
+            close_compact,
+            usage_today,
+            files::export_report,
+            files::backup_database,
+            files::restore_database,
+            files::database_size,
+            files::delete_history,
+            sessions::history_query,
+            sessions::event_history,
+            sessions::save_profile,
+            sessions::profiles,
+            sessions::apply_profile,
+            sessions::delete_profile,
+            sessions::start_session,
+            sessions::end_session,
+            sessions::session_list,
+            test_notification,
+            speed::run_speed_test,
+            speed::cancel_speed_test,
+            speed::speed_running,
+            speed::speed_history,
             snapshot,
             set_paused,
             save_settings,

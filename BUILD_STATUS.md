@@ -1,15 +1,34 @@
-# Build status
+﻿# Build status
 
-Version 1.0.0 is under development. This source snapshot is not a verified release.
+## Scope
 
-## Implemented
+NetSense 1.0.0 targets Windows x64. Verification results below distinguish automated checks, local Windows observations and remaining hardware-dependent work.
 
-The Tauri interface includes overview, live and gaming views, connection checks, DNS tests, Windows Wi-Fi information, TCP connection counts, event marking, local JSON reporting, settings and an evidence-based troubleshooting view. Interface counters are sampled through sysinfo and IPv4 ICMP uses Windows IP Helper. SQLite stores samples and events. The tray provides pause, resume, open and exit actions, with optional close-to-tray monitoring.
+## Feature checklist
+
+| Area | Implementation | Verification |
+| --- | --- | --- |
+| Adapter discovery and throughput | Windows IP Helper counters and route selection | Runtime verification pending |
+| Latency and gaming | ICMP, jitter, percentiles, timeouts, session summaries and compact window | Unit tests passed |
+| Spike analysis and troubleshooting | Evidence-based findings from recent samples | Unit tests passed |
+| Hotspot and tethering | Gateway and endpoint comparison with manual event markers | Hardware verification pending |
+| Applications | Established TCP connection counts by process | Runtime verification pending |
+| Speed tests | User-configured HTTPS endpoints, bounded transfers, cancellation and loaded latency | Runtime verification pending |
+| Wi-Fi | Windows WLAN information and explicit nearby survey | Hardware and permission verification pending |
+| DNS | Windows resolver and explicit resolver comparisons | Unit tests passed |
+| Timeline, charts and reports | Local events, historical ranges, CSV and JSON export, print view | Runtime verification pending |
+| Profiles and alerts | Saved preferences, notification cooldowns and session quiet mode | Unit tests passed |
+| Storage | SQLite migrations, batched samples, rollups, retention, backup and restore | Unit tests passed |
+| Tray and startup | Single instance, opt-in close-to-tray and current-user startup | Windows verification pending |
+
+## Build blockers
+
+The original local MSVC-target build could not find a compatible linker. An existing LLVM MSVC-target linker and Windows SDK were reused without modifying other projects or installing system-wide build tools. The build also exposed Rust type inference and Clippy errors, which were corrected.
 
 ## Verification
 
-The frontend production build and three deterministic frontend tests passed. Rust was installed for this build attempt. The local Rust check failed because the MSVC linker and C++ build tools are absent. Git for Windows supplies a different link.exe on PATH, which cannot link MSVC targets. The Windows GitHub Actions workflow has been started and its result must be checked before release.
+The local Rust check, Clippy, 11 Rust tests, five frontend tests, lint and TypeScript production build passed. Windows packaging and integration results are recorded after the runtime checks.
 
-## Remaining work
+## Remaining limitations
 
-The speed test is disabled until an authorized test server is integrated. Per-process bandwidth, loaded-latency testing, session profiles, compact overlay, notifications, advanced spike correlation, full report exports and database backup/restore remain incomplete. Adapter selection currently follows observed traffic and can select virtual interfaces. Windows integration tests, resource benchmarks, screenshots, installer verification and release publication remain outstanding. Do not use this snapshot as a production release.
+Windows hardware and permission-dependent behavior requires further testing. Precise per-process bandwidth is unavailable through the selected connection API. Speed tests require authorized HTTPS endpoints. The installer is unsigned.

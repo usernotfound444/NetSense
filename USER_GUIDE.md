@@ -1,3 +1,9 @@
 # User guide
 
-Use Overview for live rates, Gaming for endpoint latency, and Timeline to mark events. Settings controls the target, interval and probes. Run DNS, Wi-Fi and connection checks on demand. Reports exports numeric samples. Endpoint latency does not represent in-game server latency.
+Overview shows the selected interface and current measurements. Live monitor provides historical ranges and charts. Gaming starts and ends named sessions and opens a compact always-on-top window. Endpoint latency does not reveal in-game server latency.
+
+Use Diagnostics for staged checks and hotspot investigation. Mark an incoming call or connection change in Timeline. Wi-Fi surveys run only when requested. DNS comparison sends queries to the resolver addresses you enter. Applications shows established TCP connection counts.
+
+Speed test requires authorized HTTPS endpoints and explicit data-use consent. Reports exports CSV or JSON and compares saved sessions. Settings controls probes, profiles, notifications, retention, startup and database maintenance.
+
+Closing the window stops NetSense unless close-to-tray is enabled. Use the tray menu to pause, resume or exit. Windows startup is opt-in.

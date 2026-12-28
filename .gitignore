@@ -1,6 +1,7 @@
 node_modules/
 dist/
 src-tauri/target/
+src-tauri/gen/
 *.db
 *.db-*
 *.sqlite*
@@ -10,4 +11,6 @@ src-tauri/target/
 *.msi
 *.pdb
 reports/
+.qa-results/
 .DS_Store
+release-assets/

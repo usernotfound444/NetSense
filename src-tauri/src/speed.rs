@@ -216,6 +216,11 @@ pub async fn run_speed_test(
     upload_url: String,
     state: State<'_, Shared>,
 ) -> Result<ResultData, String> {
+    if state.lock().unwrap().settings.metered_mode {
+        return Err(
+            "Bandwidth tests are disabled while metered mode is enabled in Settings.".into(),
+        );
+    }
     if !valid_url(&download_url) || !valid_url(&upload_url) {
         return Err("Use HTTPS URLs with a hostname and no credentials or fragments.".into());
     }

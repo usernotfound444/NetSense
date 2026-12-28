@@ -62,6 +62,10 @@ struct Settings {
     max_db_mb: u64,
     #[serde(default)]
     wifi_monitor: bool,
+    #[serde(default)]
+    metered_mode: bool,
+    #[serde(default)]
+    bandwidth_threshold_mbps: Option<f64>,
 }
 impl Settings {
     fn defaults() -> Self {
@@ -270,7 +274,13 @@ fn monitor(shared: Shared, app: tauri::AppHandle) {
         }
         let gateway = adapters
             .iter()
-            .find(|a| a.default_route && a.up)
+            .find(|a| {
+                a.up && if s.adapter.is_empty() {
+                    a.default_route
+                } else {
+                    a.name == s.adapter
+                }
+            })
             .and_then(|a| a.gateways.iter().find(|g| g.parse::<Ipv4Addr>().is_ok()))
             .cloned();
         let ((latency, probe_attempted), gateway_latency) = if s.external {
@@ -419,10 +429,17 @@ struct Snapshot {
     findings: Vec<diagnostics::Finding>,
     storage_error: Option<String>,
     active_session: Option<i64>,
+    active_session_started: Option<u64>,
 }
 #[tauri::command]
 fn snapshot(state: State<'_, Shared>) -> Snapshot {
     let r = state.lock().unwrap();
+    let active_session_started = r.active_session.and_then(|id| {
+        r.db.query_row("SELECT started FROM sessions WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
+        .ok()
+    });
     Snapshot {
         point: r.point.clone(),
         history: r.history.clone(),
@@ -436,6 +453,7 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
         findings: diagnostics::findings(&r.history, &r.settings),
         storage_error: r.storage_error.clone(),
         active_session: r.active_session,
+        active_session_started,
     }
 }
 #[tauri::command]
@@ -464,6 +482,12 @@ fn save_settings(settings: Settings, state: State<'_, Shared>) -> Result<(), Str
     r.settings = settings;
     Ok(())
 }
+#[tauri::command]
+fn restore_defaults(state: State<'_, Shared>) -> Result<Settings, String> {
+    let settings = Settings::defaults();
+    save_settings(settings.clone(), state)?;
+    Ok(settings)
+}
 fn validate_settings(settings: &Settings) -> Result<(), String> {
     if !valid_target(&settings.target)
         || !(2..=30).contains(&settings.interval)
@@ -473,6 +497,9 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
         || !(1..=365).contains(&settings.retention)
         || !(60..=3600).contains(&settings.cooldown_seconds)
         || settings.data_limit_mb == Some(0)
+        || settings
+            .bandwidth_threshold_mbps
+            .is_some_and(|v| !v.is_finite() || !(1.0..=100000.0).contains(&v))
         || !(32..=4096).contains(&settings.max_db_mb)
     {
         return Err("Invalid settings".into());
@@ -736,6 +763,7 @@ fn main() {
             snapshot,
             set_paused,
             save_settings,
+            restore_defaults,
             diagnose,
             dns_test,
             windows_info,

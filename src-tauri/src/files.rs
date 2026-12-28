@@ -5,6 +5,25 @@ use std::path::Path;
 use tauri::State;
 
 fn choose(save: bool, kind: &str) -> Result<Option<String>, String> {
+    // Automated Windows QA may use fixed filenames inside its explicit data directory.
+    if std::env::var_os("NETSENSE_QA_FILES").is_some() {
+        let args: Vec<_> = std::env::args_os().collect();
+        let i = args
+            .iter()
+            .position(|a| a == "--data-dir")
+            .ok_or("QA requires an isolated data directory.")?;
+        let dir = std::path::PathBuf::from(args.get(i + 1).ok_or("Missing QA data directory.")?);
+        if !dir.is_absolute() {
+            return Err("QA data directory must be absolute.".into());
+        }
+        let name = match kind {
+            "json" => "qa-report.json",
+            "csv" => "qa-report.csv",
+            "db" => "qa-backup.db",
+            _ => return Err("Unsupported file type.".into()),
+        };
+        return Ok(Some(dir.join(name).to_string_lossy().into_owned()));
+    }
     let class = if save {
         "SaveFileDialog"
     } else {

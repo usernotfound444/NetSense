@@ -65,10 +65,10 @@ export default function App() {
         <div className="eyebrow"><Radio size={14}/> NETWORK WORKSPACE</div>
         <h1>{page}</h1><p className="sub">{page==='Overview'?'Understand your connection in real time.':page==='Gaming'?'Track endpoint latency and investigate spikes during a session.':'Inspect and manage your network diagnostics.'}</p>
         <Notice text={error||task.message||snap.storage_error||''}/>
-        {(page==='Overview'||page==='Live monitor'||page==='Gaming')&&<Monitor s={snap} mode={page==='Overview'?'overview':page==='Gaming'?'gaming':'live'}/>}
+        {(page==='Overview'||page==='Live monitor'||page==='Gaming')&&<Monitor key={page} s={snap} mode={page==='Overview'?'overview':page==='Gaming'?'gaming':'live'}/>}
         {page==='Live monitor'&&<HistoryPanel/>}
         {page==='Applications'&&<WindowsTools kind="apps"/>}
-        {page==='Speed test'&&<SpeedTest/>}
+        {page==='Speed test'&&<SpeedTest metered={snap.settings.metered_mode}/>}
         {page==='Wi-Fi'&&<WindowsTools kind="wifi"/>}
         {page==='DNS'&&<DnsTools s={snap}/>}
         {page==='Diagnostics'&&<Diagnostics s={snap}/>}

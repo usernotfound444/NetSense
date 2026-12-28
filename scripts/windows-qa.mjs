@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { availableParallelism } from 'node:os';
 import { createFixture } from './speed-fixture.mjs';
@@ -25,6 +25,7 @@ let fixtureError=null;
 try {fixture=await createFixture(out);} catch(e){fixtureError=String(e.message);}
 const start=performance.now();
 const child=spawn(exe,['--data-dir',data],{stdio:'ignore',env:{...process.env,
+  NETSENSE_QA_FILES:'1',
   ...(fixture?{NETSENSE_TEST_CA:fixture.cert}:{}),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port='+port}});
 let socket;
@@ -74,10 +75,18 @@ try {
   let counters=null;
   if(adapter) {
     try {
-      const raw=ps("Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes | ConvertTo-Json -Compress");
-      const rows=JSON.parse(raw);const ref=(Array.isArray(rows)?rows:[rows]).find(x=>x.Name===adapter.name);
-      if(ref)counters={received_difference:Number(ref.ReceivedBytes)-adapter.received,sent_difference:Number(ref.SentBytes)-adapter.sent,
-        note:'Windows counters were read after the app snapshot, so traffic during the gap contributes to the difference.'};
+      const read=()=>JSON.parse(ps("Get-NetAdapterStatistics -Name $env:NETSENSE_QA_ADAPTER | Select-Object ReceivedBytes,SentBytes | ConvertTo-Json -Compress",
+        {NETSENSE_QA_ADAPTER:adapter.name}));
+      const before=read();
+      await sleep((snap.settings.interval+1)*1000);
+      const point=(await invoke('snapshot')).point;
+      const after=read();
+      const rx=point.adapters.find(a=>a.name===adapter.name);
+      if(rx)counters={received_bracketed:rx.received>=Number(before.ReceivedBytes)&&rx.received<=Number(after.ReceivedBytes),
+        sent_bracketed:rx.sent>=Number(before.SentBytes)&&rx.sent<=Number(after.SentBytes),
+        received_difference_from_after:Number(after.ReceivedBytes)-rx.received,
+        sent_difference_from_after:Number(after.SentBytes)-rx.sent,
+        note:'Windows counters bracket a newer app sample. Traffic between reads contributes to the difference.'};
     }catch{}
   }
   let pingReference=null;
@@ -121,6 +130,15 @@ try {
   const stages=await invoke('run_diagnostics');
   const history=await invoke('history_query',{since:Date.now()-3600000,until:Date.now()});
   const events=await invoke('event_history',{since:Date.now()-3600000});
+  await invoke('export_report',{format:'json',since:Date.now()-3600000,includePrivate:false});
+  await invoke('export_report',{format:'csv',since:Date.now()-3600000,includePrivate:false});
+  await invoke('backup_database');
+  const safety=await invoke('restore_database',{confirmed:true});
+  const json=JSON.parse(await readFile(join(data,'qa-report.json'),'utf8'));
+  const csv=await readFile(join(data,'qa-report.csv'),'utf8');
+  const restored=await invoke('session_list');
+  const reports={json_exported:json.private_details_included===false&&json.adapter_names.length===0,
+    csv_exported:csv.startsWith('timestamp_ms,'),backup_restored:!!safety&&restored.some(s=>s.id===sessionId)};
   let persisted=false;
   try {
     const {DatabaseSync}=await import('node:sqlite');
@@ -141,6 +159,7 @@ try {
     session_completed:!!sessionSummary&&sessions.some(s=>s.id===sessionId&&s.ended!=null),
     history_buckets:history.length,marked_event_persisted:events.some(e=>e[1]==='QA synthetic event'),
     sqlite_persistence_verified:persisted,diagnostic_stages:stages.map(s=>({name:s.name,status:s.status})),
+    report_and_backup:reports,
     local_tls_speed_fixture:speed,fixture_error:fixtureError,
     estimated_icmp_ipv4_bytes_lower_bound:36*(attempts+replies+2*gatewayReplies),
     notes:['CPU samples include the app and its WebView2 descendants. Working sets may double-count shared pages.',

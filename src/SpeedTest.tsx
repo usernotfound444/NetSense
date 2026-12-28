@@ -10,7 +10,7 @@ type Result = {
 const mean = (a: number[]) => a.length ? a.reduce((x,y) => x+y,0)/a.length : null;
 const ms = (n: number | null) => n == null ? 'Unavailable' : n.toFixed(1)+' ms';
 
-export function SpeedTest() {
+export function SpeedTest({metered}:{metered:boolean}) {
   const [download,setDownload] = useState('');
   const [upload,setUpload] = useState('');
   const [consent,setConsent] = useState(false);
@@ -28,8 +28,8 @@ export function SpeedTest() {
   async function start() {
     setRunning(true); setError(''); setPhase('Starting');
     try {
-      const result = await invoke<Result>('run_speed_test',{downloadUrl:download,uploadUrl:upload});
-      setResults(old=>[result,...old]); setPhase('Complete');
+      await invoke<Result>('run_speed_test',{downloadUrl:download,uploadUrl:upload});
+      setResults(await invoke<Result[]>('speed_history')); setPhase('Complete');
     } catch(e) { setError(String(e)); setPhase(''); }
     finally { setRunning(false); setConsent(false); }
   }
@@ -38,17 +38,19 @@ export function SpeedTest() {
   const loaded=(samples:number[]) => {
     const value=mean(samples);
     return value==null ? 'Unavailable' : ms(value)+' · '+samples.length+' samples'+
-      (idle==null?'':` · ${(value-idle).toFixed(1)} ms vs idle`);
+      (idle==null?'':` · ${(value-idle).toFixed(1)} ms vs idle`) +
+      (samples.length>1?` · range ${Math.min(...samples).toFixed(1)}–${Math.max(...samples).toFixed(1)} ms`:'');
   };
   return <>
     <div className="panel settings">
       <h2>Authorized bandwidth test</h2>
+      {metered&&<p className="notice">Metered mode blocks bandwidth tests. You can change this preference in Settings.</p>}
       <p>Provide HTTPS endpoints you are authorized to test. The download must return at most 10 MB. The upload endpoint must accept a 1 MB POST body and return at most 1 MB. Allow approximately 12 MB plus protocol overhead. Check metered or mobile data limits first.</p>
       <label>Download URL<input value={download} onChange={e=>setDownload(e.target.value)} placeholder="https://your-server/test-file"/></label>
       <label>Upload URL<input value={upload} onChange={e=>setUpload(e.target.value)} placeholder="https://your-server/upload"/></label>
       <p><label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> I have permission to use these endpoints and accept the data usage.</label></p>
       <div className="actions">
-        <button disabled={running || !consent || !download || !upload} onClick={()=>void start()}>Start test</button>
+        <button disabled={metered || running || !consent || !download || !upload} onClick={()=>void start()}>Start test</button>
         {running&&<button onClick={()=>void invoke('cancel_speed_test')}>Cancel</button>}
       </div>
       {phase&&<p role="status">{phase}</p>}

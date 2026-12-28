@@ -61,7 +61,9 @@ export function Monitor({s,mode}:{s:Snapshot;mode:'overview'|'live'|'gaming'}) {
     refresh();const timer=setInterval(refresh,30000);return()=>clearInterval(timer);
   },[]);
   const p=s.point;
-  const stats=[['Download',rate(p.down),'Mbps'],['Upload',rate(p.up),'Mbps'],['Endpoint latency',rate(p.latency),'ms'],['Timeout rate',rate(s.stats.timeout_percent),'%']];
+  const stats=mode==='gaming'
+    ? [['Endpoint latency',rate(p.latency),'ms'],['Jitter',rate(s.stats.jitter),'ms'],['Timeout rate',rate(s.stats.timeout_percent),'%'],['Background download',rate(p.down),'Mbps']]
+    : [['Download',rate(p.down),'Mbps'],['Upload',rate(p.up),'Mbps'],['Endpoint latency',rate(p.latency),'ms'],['Timeout rate',rate(s.stats.timeout_percent),'%']];
   const adapter=p.adapters.find(a=>a.name===p.adapter);
   async function end() {const result=await task.run<Record<string,unknown>>('end_session');if(result)setSummary(result);}
   return <>
@@ -100,12 +102,16 @@ export function Monitor({s,mode}:{s:Snapshot;mode:'overview'|'live'|'gaming'}) {
     </div>
     {mode==='gaming'&&<div className="panel"><h2>Gaming session</h2>
       <p>Measurements describe the selected diagnostic endpoint. They do not reveal in-game server latency.</p>
+      {s.active_session_started!=null&&<p>Session duration {Math.floor(Math.max(0,Date.now()-s.active_session_started)/1000)} seconds</p>}
       {s.active_session==null?<div className="actions"><input value={name} onChange={e=>setName(e.target.value)} aria-label="Session name"/>
         <button disabled={task.busy||!name.trim()} onClick={()=>void task.run('start_session',{name})}>Start session</button></div>
       :<div className="actions"><span className="live">Session active</span><button onClick={()=>void end()}>End and summarize</button></div>}
       <div className="actions"><button onClick={()=>void task.run('open_compact')}>Open always-on-top monitor</button></div>
       {summary&&<pre>{JSON.stringify(summary,null,2)}</pre>}
       <Notice text={task.message}/>
+    </div>}
+    {mode==='gaming'&&<div className="panel"><h2>Recent network events</h2>
+      {s.events.length?s.events.slice(-5).reverse().map(([t,e],i)=><div className="event" key={i}><span className="dot"/><div>{e}<small>{new Date(t).toLocaleString()}</small></div></div>):<p>No recent events.</p>}
     </div>}
     {mode==='gaming'&&<Findings items={s.findings}/>}
   </>;
@@ -188,6 +194,11 @@ export function Preferences({s,onSettings}:{s:Snapshot;onSettings:(s:Settings)=>
   const refresh=()=>{void invoke<string[]>('profiles').then(setNames).catch(()=>{});void invoke<number>('database_size').then(setSize).catch(()=>{});};
   useEffect(()=>{refresh();void invoke<boolean>('startup_enabled').then(setStartup).catch(()=>{});},[]);
   async function save() {const result=await task.run<null>('save_settings',{settings:draft});if(result!==undefined)onSettings(draft);}
+  async function reset() {
+    if(!window.confirm('Restore monitoring preferences to their defaults? Stored history and Windows startup are unchanged.'))return;
+    const settings=await task.run<Settings>('restore_defaults');
+    if(settings){setDraft(settings);onSettings(settings);task.setMessage('Monitoring preferences restored.');}
+  }
   async function saveProfile(){const result=await task.run<null>('save_settings',{settings:draft});if(result===undefined)return;onSettings(draft);await task.run('save_profile',{name});setName('');refresh();}
   async function changeStartup(enabled:boolean) {
     if(!window.confirm(enabled?'Start NetSense in the system tray when you sign in to Windows?':'Remove NetSense from Windows startup?'))return;
@@ -216,10 +227,12 @@ export function Preferences({s,onSettings}:{s:Snapshot;onSettings:(s:Settings)=>
       <label>Retention (days) <input type="number" min="1" max="365" value={draft.retention} onChange={e=>update('retention',+e.target.value)}/></label>
       <label>Database data budget (MB) <input type="number" min="32" max="4096" value={draft.max_db_mb} onChange={e=>update('max_db_mb',+e.target.value)}/></label>
       <label>Session data warning (MB, optional) <input type="number" min="1" value={draft.data_limit_mb??''} onChange={e=>update('data_limit_mb',e.target.value?+e.target.value:null)}/></label>
+      <label>Traffic warning (Mbps, optional) <input type="number" min="1" max="100000" value={draft.bandwidth_threshold_mbps??''} onChange={e=>update('bandwidth_threshold_mbps',e.target.value?+e.target.value:null)}/></label>
+      <label>Metered mode blocks bandwidth tests <input type="checkbox" checked={draft.metered_mode} onChange={e=>update('metered_mode',e.target.checked)}/></label>
       <label>Windows notifications <input type="checkbox" checked={draft.notifications} onChange={e=>update('notifications',e.target.checked)}/></label>
       <label>Quiet during sessions <input type="checkbox" checked={draft.quiet_during_sessions} onChange={e=>update('quiet_during_sessions',e.target.checked)}/></label>
       <label>Alert cooldown (seconds) <input type="number" min="60" max="3600" value={draft.cooldown_seconds} onChange={e=>update('cooldown_seconds',+e.target.value)}/></label>
-      <div className="actions"><button onClick={()=>void save()}>Save settings</button><button onClick={()=>void task.run('test_notification')}>Test notification</button></div>
+      <div className="actions"><button onClick={()=>void save()}>Save settings</button><button onClick={()=>void reset()}>Restore defaults</button><button onClick={()=>void task.run('test_notification')}>Test notification</button></div>
       <Notice text={task.message}/>
     </div>
     <div className="panel"><h2>Network profiles</h2><p>Save the current preferences for gaming, classes or hotspot monitoring.</p>

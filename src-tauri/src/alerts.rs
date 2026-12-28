@@ -10,6 +10,9 @@ pub struct Alerts {
     high: u32,
     missing: u32,
     no_route: u32,
+    bandwidth: u32,
+    gateway_misses: u32,
+    gateway_reachable: bool,
     restored: u32,
     outage: bool,
     last: HashMap<&'static str, Instant>,
@@ -49,7 +52,43 @@ impl Alerts {
         } else {
             0
         };
+        self.bandwidth = if s
+            .bandwidth_threshold_mbps
+            .is_some_and(|limit| p.down.into_iter().chain(p.up).any(|rate| rate >= limit))
+        {
+            self.bandwidth.saturating_add(1)
+        } else {
+            0
+        };
+        let gateway_available = s.external
+            && p.adapters.iter().any(|a| {
+                a.name == p.adapter
+                    && a.gateways
+                        .iter()
+                        .any(|g| g.parse::<std::net::Ipv4Addr>().is_ok())
+            });
+        if !gateway_available {
+            self.gateway_reachable = false;
+            self.gateway_misses = 0;
+        } else if p.gateway_latency.is_some() {
+            self.gateway_reachable = true;
+            self.gateway_misses = 0;
+        } else if self.gateway_reachable {
+            self.gateway_misses = self.gateway_misses.saturating_add(1);
+        }
         let mut candidates = Vec::new();
+        if self.bandwidth >= 3 {
+            candidates.push((
+                "bandwidth",
+                "Interface traffic exceeded the configured threshold for three samples.".into(),
+            ));
+        }
+        if self.gateway_misses >= 3 {
+            candidates.push((
+                "gateway",
+                "The gateway stopped answering ICMP. It may be filtering probes.".into(),
+            ));
+        }
         if self.weak >= 3 {
             candidates.push(("wifi", "Windows reports weak Wi-Fi signal quality.".into()));
         }
@@ -101,6 +140,22 @@ impl Alerts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn traffic_warning_requires_repeated_samples() {
+        let mut alerts = Alerts::default();
+        let mut settings = Settings::defaults();
+        settings.bandwidth_threshold_mbps = Some(10.0);
+        let point = Point {
+            up: Some(12.0),
+            adapter: "Ethernet".into(),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        assert!(alerts.evaluate(&point, &settings, 0, false, t).is_empty());
+        assert!(alerts.evaluate(&point, &settings, 0, false, t).is_empty());
+        assert!(alerts.evaluate(&point, &settings, 0, false, t)[0].contains("traffic"));
+        assert!(alerts.evaluate(&point, &settings, 0, false, t).is_empty());
+    }
     #[test]
     fn cooldown_and_recovery() {
         let mut a = Alerts::default();

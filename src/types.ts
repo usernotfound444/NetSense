@@ -16,7 +16,7 @@ export type Stats = {
   attempts:number; successes:number; timeout_percent:number|null; min:number|null; max:number|null;
   mean:number|null; median:number|null; p95:number|null; jitter:number|null; peak_down:number|null; peak_up:number|null;
 };
-export type Finding = {symptom:string; evidence:string; possibility:string; action:string; limitation:string};
+export type Finding = {symptom:string; evidence:string; possibility:string; action:string; limitation:string; confidence:string};
 export type Snapshot = {
   point:Point; history:Point[]; events:[number,string][]; settings:Settings; paused:boolean; started:number;
   session_rx:number; session_tx:number; stats:Stats; findings:Finding[]; storage_error:string|null; active_session:number|null; active_session_started:number|null;

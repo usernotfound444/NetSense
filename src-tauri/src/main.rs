@@ -450,7 +450,7 @@ fn snapshot(state: State<'_, Shared>) -> Snapshot {
         session_rx: r.session_rx,
         session_tx: r.session_tx,
         stats: diagnostics::statistics(&r.history, &r.settings.target),
-        findings: diagnostics::findings(&r.history, &r.settings),
+        findings: diagnostics::findings(&r.history, &r.settings, &r.events),
         storage_error: r.storage_error.clone(),
         active_session: r.active_session,
         active_session_started,

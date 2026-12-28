@@ -46,6 +46,7 @@ export function Findings({items}:{items:Finding[]}) {
     {items.map((f,i)=><details className="finding" key={i}><summary>{f.symptom}</summary>
       <Row label="Supporting measurements" value={f.evidence}/>
       <Row label="Possible explanation" value={f.possibility}/>
+      <Row label="Confidence" value={f.confidence+' · heuristic'}/>
       <p>{f.action}</p><small>{f.limitation}</small>
     </details>)}
   </div>;

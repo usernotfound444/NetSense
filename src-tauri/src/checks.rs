@@ -127,6 +127,7 @@ pub async fn run_diagnostics(state: State<'_, Shared>) -> Result<Vec<Stage>, Str
             c.creation_flags(0x08000000);
             let status = c
                 .args([
+                    "-q",
                     "--silent",
                     "--fail",
                     "--head",

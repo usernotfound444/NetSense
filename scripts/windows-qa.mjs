@@ -66,6 +66,8 @@ try {
   await sleep(5000);
   const snap=await invoke('snapshot');
   const dns=await invoke('dns_test',{target:'example.com'}).then(()=>true,()=>false);
+  let dnsReference=null;
+  try {dnsReference=Number(ps("(Resolve-DnsName example.com -Type A -ErrorAction Stop | Where-Object {$_.Type -eq 'A'}).Count"));} catch {}
   const dbStart=await invoke('database_size');
   let speed=null;
   if(fixture) {
@@ -133,6 +135,7 @@ try {
   const stages=await invoke('run_diagnostics');
   const history=await invoke('history_query',{since:Date.now()-3600000,until:Date.now()});
   const events=await invoke('event_history',{since:Date.now()-3600000});
+  const beforeRestore=await invoke('snapshot');
   await invoke('export_report',{format:'json',since:Date.now()-3600000,includePrivate:false});
   await invoke('export_report',{format:'csv',since:Date.now()-3600000,includePrivate:false});
   await invoke('backup_database');
@@ -147,25 +150,24 @@ try {
   let compact=false,background=false,singleInstance=false;
   try {
     await invoke('open_compact');
-    let page;
-    for(let i=0;i<20&&!page;i++) {
-      const pages=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
-      page=pages.find(p=>p.type==='page'&&p.url.includes('#compact'));
-      if(!page)await sleep(500);
-    }
-    compact=!!page;
-    if(page) {
-      const other=new WebSocket(page.webSocketDebuggerUrl);
-      await new Promise((r,j)=>{other.onopen=r;other.onerror=j;});
-      await new Promise((r,j)=>{
-        other.onmessage=e=>{const m=JSON.parse(e.data);if(m.id===1)r();};
-        other.onclose=()=>r();
-        other.onerror=j;
-        other.send(JSON.stringify({id:1,method:'Runtime.evaluate',params:{
-          expression:"window.__TAURI_INTERNALS__.invoke('close_compact')",awaitPromise:true}}));
-        setTimeout(()=>j(new Error('Compact window close timed out.')),10000).unref();
-      });
-      other.close();
+    const closeCompact=`Add-Type -TypeDefinition '
+      using System; using System.Text; using System.Runtime.InteropServices;
+      public class NetSenseQaWindows {
+        public delegate bool Callback(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(Callback cb, IntPtr l);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+        public static bool Close(uint pid) {
+          bool found=false;
+          EnumWindows((h,l)=>{uint p;GetWindowThreadProcessId(h,out p);var s=new StringBuilder(128);GetWindowText(h,s,128);
+            if(p==pid&&s.ToString()=="NetSense monitor"){found=true;PostMessage(h,0x10,IntPtr.Zero,IntPtr.Zero);}return true;
+          },IntPtr.Zero);return found;
+        }
+      }'; [NetSenseQaWindows]::Close([uint32]$env:NETSENSE_QA_PID)`;
+    for(let i=0;i<10&&!compact;i++) {
+      compact=ps(closeCompact,{NETSENSE_QA_PID:String(child.pid)})==='True';
+      if(!compact)await sleep(500);
     }
     await invoke('save_settings',{settings:{...snap.settings,background:true}});
     const before=(await invoke('snapshot')).point.time;
@@ -189,14 +191,18 @@ try {
   } catch {}
   const dbBytes=await invoke('database_size');
   const final=await invoke('snapshot');
-  const windowSamples=final.history.filter(p=>p.time>=snap.point.time);
+  const windowSamples=beforeRestore.history.filter(p=>p.time>=snap.point.time);
   const attempts=windowSamples.filter(p=>p.probe_attempted).length;
   const replies=windowSamples.filter(p=>p.latency!=null).length;
   const gatewayReplies=windowSamples.filter(p=>p.gateway_latency!=null).length;
   const result={startup_ms:startupMs,adapter_detected:!!adapter,app_latency_ms:snap.point.latency,
-    independent_ping_ms:pingReference,dns_ok:dns,counter_comparison:counters,paused:idle,monitoring:active,
+    independent_ping_ms:pingReference,dns_ok:dns,independent_dns_a_records:dnsReference,
+    observed_download_mbps:final.point.down,observed_upload_mbps:final.point.up,
+    counter_comparison:counters,paused:idle,monitoring:active,
     notification_api_accepted:notified,database_bytes:dbBytes,database_growth_bytes:dbBytes-dbStart,
     session_completed:!!sessionSummary&&sessions.some(s=>s.id===sessionId&&s.ended!=null),
+    session_metrics_verified:!!sessionSummary?.latency_histogram&&'timeout_percent' in sessionSummary&&
+      'connection_interruptions' in sessionSummary&&Array.isArray(sessionSummary.findings),
     history_buckets:history.length,marked_event_persisted:events.some(e=>e[1]==='QA synthetic event'),
     sqlite_persistence_verified:persisted,diagnostic_stages:stages.map(s=>({name:s.name,status:s.status})),
     report_and_backup:reports,

@@ -113,12 +113,51 @@ fn summarize(r: &Runtime, id: i64) -> Result<Value, String> {
     let buckets = super::storage::history(&r.db, start, end.max(start + 1), &target)?;
     let rx: u64 = buckets.iter().map(|b| b.rx).sum();
     let tx: u64 = buckets.iter().map(|b| b.tx).sum();
-    let mut q=r.db.prepare("SELECT latency FROM samples WHERE time>=?1 AND time<=?2 AND target=?3 AND latency IS NOT NULL ORDER BY time LIMIT 100000").map_err(|e|e.to_string())?;
-    let values = q
-        .query_map(params![start, end, target], |row| row.get::<_, f64>(0))
+    let mut q=r.db.prepare("SELECT time,latency,attempted FROM samples WHERE time>=?1 AND time<=?2 AND target=?3 ORDER BY time LIMIT 100000").map_err(|e|e.to_string())?;
+    let points = q
+        .query_map(params![start, end, target], |row| {
+            Ok(super::Point {
+                time: row.get(0)?,
+                latency: row.get(1)?,
+                probe_attempted: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                target: target.clone(),
+                ..Default::default()
+            })
+        })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    let stats = super::diagnostics::statistics(&points, &target);
+    let values: Vec<f64> = points.iter().filter_map(|p| p.latency).collect();
+    let histogram = [
+        values.iter().filter(|&&v| v < 50.0).count(),
+        values
+            .iter()
+            .filter(|&&v| (50.0..100.0).contains(&v))
+            .count(),
+        values
+            .iter()
+            .filter(|&&v| (100.0..300.0).contains(&v))
+            .count(),
+        values.iter().filter(|&&v| v >= 300.0).count(),
+    ];
+    let interruptions: u64 = r.db.query_row(
+        "SELECT COUNT(*) FROM events WHERE time>=?1 AND time<=?2 AND detail='Selected connection lost'",
+        params![start, end], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    let recent: Vec<_> = r
+        .history
+        .iter()
+        .filter(|p| p.time >= start && p.time <= end)
+        .cloned()
+        .collect();
+    let findings: Vec<_> = super::diagnostics::findings(&recent, &r.settings, &[])
+        .into_iter()
+        .map(|f| {
+            json!({"symptom":f.symptom,"possibility":f.possibility,
+            "action":f.action,"confidence":f.confidence,"limitation":f.limitation})
+        })
+        .collect();
     let events: u64 =
         r.db.query_row(
             "SELECT COUNT(*) FROM events WHERE time>=?1 AND time<=?2",
@@ -127,12 +166,16 @@ fn summarize(r: &Runtime, id: i64) -> Result<Value, String> {
         )
         .map_err(|e| e.to_string())?;
     Ok(
-        json!({"started":start,"ended":end,"duration_seconds":(end-start)/1000,
+        json!({"started":start,"ended":end,"duration_seconds":end.saturating_sub(start)/1000,
         "download_bytes":rx,"upload_bytes":tx,"latency_samples":values.len(),
         "median_ms":super::diagnostics::percentile(&values,0.5),
         "p95_ms":super::diagnostics::percentile(&values,0.95),
         "peak_ms":super::diagnostics::percentile(&values,1.0),
-        "event_count":events,"latency_note":"Percentiles use retained raw samples, up to 100000. Older minute aggregates are excluded."}),
+        "probe_attempts":stats.attempts,"timeout_percent":stats.timeout_percent,"jitter_ms":stats.jitter,
+        "latency_histogram":{"below_50_ms":histogram[0],"50_to_99_ms":histogram[1],
+          "100_to_299_ms":histogram[2],"300_ms_and_above":histogram[3]},
+        "event_count":events,"connection_interruptions":interruptions,"findings":findings,
+        "latency_note":"Statistics use retained raw samples, up to 100000. Older minute aggregates are excluded. Findings use recent in-memory samples."}),
     )
 }
 #[tauri::command]

@@ -2,6 +2,12 @@
 
 Understand your connection. NetSense is a local-first Windows network diagnostic utility by B D Chandan Behera.
 
+## Screenshots
+
+![NetSense overview with private fields redacted](docs/screenshots/overview.png)
+
+![NetSense gaming monitor with private fields redacted](docs/screenshots/gaming.png)
+
 ## Install
 
 Download the Windows x64 setup executable and SHA256SUMS.txt from the [GitHub release](https://github.com/usernotfound444/NetSense/releases). Verify the checksum with Get-FileHash before opening the installer. The installer is unsigned unless the release notes state otherwise.

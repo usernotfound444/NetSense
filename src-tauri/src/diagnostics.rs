@@ -87,9 +87,17 @@ pub struct Finding {
     pub possibility: String,
     pub action: String,
     pub limitation: String,
+    pub confidence: String,
 }
-pub fn findings(points: &[Point], s: &Settings) -> Vec<Finding> {
-    let Some(last) = points.last() else {
+pub fn findings(points: &[Point], s: &Settings, events: &[(u64, String)]) -> Vec<Finding> {
+    let Some(newest) = points.last() else {
+        return vec![];
+    };
+    let Some(last) = points.iter().rev().find(|p| {
+        p.target == s.target
+            && newest.time.saturating_sub(p.time) <= 60_000
+            && p.latency.is_some_and(|v| v > s.threshold)
+    }) else {
         return vec![];
     };
     let Some(latency) = last.latency else {
@@ -101,7 +109,7 @@ pub fn findings(points: &[Point], s: &Settings) -> Vec<Finding> {
     let previous: Vec<&Point> = points
         .iter()
         .rev()
-        .skip(1)
+        .filter(|p| p.time < last.time)
         .take(30)
         .filter(|p| p.target == s.target)
         .collect();
@@ -112,18 +120,32 @@ pub fn findings(points: &[Point], s: &Settings) -> Vec<Finding> {
             .collect::<Vec<_>>(),
         0.5,
     );
-    let mut evidence = format!("Endpoint {latency:.0} ms; threshold {:.0} ms", s.threshold);
+    let mut evidence = format!("Endpoint {latency:.0} ms · threshold {:.0} ms", s.threshold);
     if let Some(b) = baseline {
-        evidence.push_str(&format!("; recent median {b:.0} ms"));
+        evidence.push_str(&format!(" · recent median {b:.0} ms"));
     }
     if let Some(g) = last.gateway_latency {
-        evidence.push_str(&format!("; gateway {g:.0} ms"));
+        evidence.push_str(&format!(" · gateway {g:.0} ms"));
     }
     if let Some(u) = last.up {
-        evidence.push_str(&format!("; upload {u:.2} Mbps"));
+        evidence.push_str(&format!(" · upload {u:.2} Mbps"));
     }
     if let Some(d) = last.down {
-        evidence.push_str(&format!("; download {d:.2} Mbps"));
+        evidence.push_str(&format!(" · download {d:.2} Mbps"));
+    }
+    evidence.push_str(&format!(
+        " · observed {} seconds ago",
+        newest.time.saturating_sub(last.time) / 1000
+    ));
+    if let Some(signal) = last.wifi_signal {
+        evidence.push_str(&format!(" · Wi-Fi signal {signal}%"));
+    }
+    if let Some((_, event)) = events
+        .iter()
+        .rev()
+        .find(|(t, e)| t.abs_diff(last.time) <= 10_000 && !e.starts_with("Latency exceeded"))
+    {
+        evidence.push_str(&format!(" · nearby event {event}"));
     }
     let gateway_base = percentile(
         &previous
@@ -166,8 +188,18 @@ pub fn findings(points: &[Point], s: &Settings) -> Vec<Finding> {
             "Compare another authorized endpoint and check the connection timeline.",
         )
     };
-    vec![Finding {symptom:"High diagnostic endpoint latency".into(),evidence,
-        possibility:possibility.into(),action:action.into(),
+    let confidence = if previous.len() >= 3
+        && last
+            .gateway_latency
+            .zip(gateway_base)
+            .is_some_and(|(g, b)| g > b + 15.0)
+    {
+        "Moderate"
+    } else {
+        "Low"
+    };
+    vec![Finding {symptom:"Recent high diagnostic endpoint latency".into(),evidence,
+        possibility:possibility.into(),action:action.into(),confidence:confidence.into(),
         limitation:"These measurements show correlation. A single endpoint cannot establish the cause or in-game latency.".into()}]
 }
 #[cfg(test)]
@@ -214,8 +246,32 @@ mod tests {
             ..Settings::defaults()
         };
         assert_eq!(
-            findings(&[p], &s)[0].possibility,
+            findings(&[p], &s, &[])[0].possibility,
             "Upload congestion or queueing"
         );
+    }
+    #[test]
+    fn recent_spike_keeps_nearby_event_after_recovery() {
+        let settings = Settings {
+            target: "a".into(),
+            ..Settings::defaults()
+        };
+        let points = [
+            Point {
+                time: 10_000,
+                target: "a".into(),
+                latency: Some(250.0),
+                ..Default::default()
+            },
+            Point {
+                time: 15_000,
+                target: "a".into(),
+                latency: Some(20.0),
+                ..Default::default()
+            },
+        ];
+        let findings = findings(&points, &settings, &[(9_000, "Incoming call".into())]);
+        assert!(findings[0].evidence.contains("Incoming call"));
+        assert!(findings[0].evidence.contains("5 seconds ago"));
     }
 }
